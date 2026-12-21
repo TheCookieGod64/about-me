@@ -1,5 +1,4 @@
-# baka!
+# TheCookieGod64.github.io
 
-I use Arch, btw
-- TheCookieGod64
-(The website is enough, I ain't doing shi here)
+Source of <https://thecookiegod64.is-a.dev>. Plain HTML, no build step, no dependencies.
+Hand-written; the only script on the page is what you see in `index.html`.
