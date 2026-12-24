@@ -14,6 +14,23 @@ pre { font: inherit; font-size: .8rem; line-height: 1.5; background: #171e27; bo
 .prompt { color: #63d3ff; } .err { color: #ff8f8f; }
 a { color: #8bd5ff; text-underline-offset: 3px; } a:hover { color: #fff; }
 p { line-height: 1.65; }
+.muted { color: #9caebb; }
+#donut-trigger { cursor: pointer; user-select: none; -webkit-user-select: none; }
+#donut-trigger:hover { color: #fff; }
+/* --- donut fidget overlay --- */
+#donut-overlay { position: fixed; inset: 0; background: rgba(16,20,26,.96); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 1rem; box-sizing: border-box; }
+#donut-overlay[hidden] { display: none; }
+.donut-box { background: #171e27; border: 1px solid #34404b; padding: 1.15rem; max-width: 94vw; box-sizing: border-box; }
+.donut-head { display: flex; justify-content: space-between; align-items: center; color: #8bd5ff; margin-bottom: .75rem; }
+.donut-head button { background: none; border: 1px solid #34404b; color: #8bd5ff; font: inherit; cursor: pointer; padding: .15rem .5rem; }
+.donut-head button:hover { color: #fff; border-color: #8bd5ff; }
+#donut-canvas { margin: 0; color: #63d3ff; font-size: clamp(5px, 1.5vw, 13px); line-height: 1.25; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+#donut-canvas.dragging { cursor: grabbing; }
+.donut-controls { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-top: .9rem; font-size: .85rem; color: #9caebb; }
+.donut-controls button { background: none; border: 1px solid #34404b; color: #8bd5ff; font: inherit; font-size: .85rem; cursor: pointer; padding: .2rem .6rem; }
+.donut-controls button:hover { color: #fff; border-color: #8bd5ff; }
+.donut-controls input[type="range"] { accent-color: #63d3ff; vertical-align: middle; }
+.donut-hint { margin: .75rem 0 0; font-size: .8rem; }
 </style>
 </head>
 <body>
@@ -23,9 +40,181 @@ p { line-height: 1.65; }
 
 <span class="prompt">~ $</span> exit 404
 </pre>
-  <h1>404</h1>
+  <h1 id="donut-trigger" title="psst">404</h1>
   <p>That page does not exist. It probably never did.</p>
+  <p class="muted">psst — the 404 is clickable</p>
   <p><a href="/">&larr; back to the homepage</a> &middot; <a href="https://github.com/TheCookieGod64">GitHub</a></p>
 </main>
+
+<div id="donut-overlay" hidden role="dialog" aria-label="ASCII donut fidget">
+  <div class="donut-box">
+    <div class="donut-head">
+      <span><span class="prompt">~ $</span> ./donut --fidget</span>
+      <button id="donut-close" aria-label="close">&times;</button>
+    </div>
+    <pre id="donut-canvas" aria-label="spinning ASCII donut"></pre>
+    <div class="donut-controls">
+      <label>speed <input type="range" id="donut-speed" min="0" max="3" step="0.1" value="1"></label>
+      <button id="donut-pause">pause</button>
+      <button id="donut-ramp">ramp: classic</button>
+      <span id="donut-status">spins: 0</span>
+    </div>
+    <p class="muted donut-hint">drag to spin &middot; scroll to zoom &middot; esc to close</p>
+  </div>
+</div>
+
+<script>
+(function () {
+  var overlay = document.getElementById('donut-overlay');
+  var canvas = document.getElementById('donut-canvas');
+  var trigger = document.getElementById('donut-trigger');
+  var closeBtn = document.getElementById('donut-close');
+  var speedInput = document.getElementById('donut-speed');
+  var pauseBtn = document.getElementById('donut-pause');
+  var rampBtn = document.getElementById('donut-ramp');
+  var statusEl = document.getElementById('donut-status');
+
+  var W = 80, H = 22;
+  var ramps = [
+    { name: 'classic', chars: ' .:-=+*#%@' },
+    { name: 'blocks',  chars: ' ░▒▓█' },
+    { name: 'numbers', chars: ' 0123456789' }
+  ];
+  var rampIdx = 0;
+
+  var A = 0.6, B = 0.4;   // rotation angles
+  var velA = 0, velB = 0; // angular velocity (rad/frame)
+  var dist = 4.5;         // camera distance (zoom)
+  var paused = false;
+  var dragging = false;
+  var raf = null;
+
+  function render() {
+    var chars = ramps[rampIdx].chars;
+    var zbuf = new Float32Array(W * H).fill(-Infinity);
+    var buf = new Array(W * H).fill(' ');
+    var cx = W / 2, cy = H / 2;
+    var R = 2, r = 1;         // ring radius, tube radius
+    var sx = 28, sy = 8.5;    // projection scale (chars are ~2x taller than wide)
+    var cosA = Math.cos(A), sinA = Math.sin(A);
+    var cosB = Math.cos(B), sinB = Math.sin(B);
+    var lx = -0.4, ly = 0.5, lz = 0.75; // light direction
+    var ll = Math.hypot(lx, ly, lz); lx /= ll; ly /= ll; lz /= ll;
+
+    for (var j = 0; j < 6.2832; j += 0.07) {
+      for (var i = 0; i < 6.2832; i += 0.07) {
+        var cu = Math.cos(i), su = Math.sin(i);
+        var cv = Math.cos(j), sv = Math.sin(j);
+        // point on torus
+        var x = (R + r * cu) * cv;
+        var y = (R + r * cu) * sv;
+        var z = r * su;
+        // surface normal
+        var nx = cu * cv, ny = cu * sv, nz = su;
+        // rotate around X by A
+        var y1 = y * cosA - z * sinA, z1 = y * sinA + z * cosA;
+        var ny1 = ny * cosA - nz * sinA, nz1 = ny * sinA + nz * cosA;
+        // rotate around Y by B
+        var x2 = x * cosB + z1 * sinB, z2 = -x * sinB + z1 * cosB;
+        var nx2 = nx * cosB + nz1 * sinB, nz2 = -nx * sinB + nz1 * cosB;
+        var y2 = y1, ny2 = ny1;
+        // perspective projection
+        var depth = dist - z2;
+        if (depth <= 0.5) continue;
+        var px = Math.round(cx + (x2 / depth) * sx);
+        var py = Math.round(cy - (y2 / depth) * sy);
+        if (px < 0 || px >= W || py < 0 || py >= H) continue;
+        var N = py * W + px;
+        if (z2 > zbuf[N]) {
+          zbuf[N] = z2;
+          var bright = Math.max(0, nx2 * lx + ny2 * ly + nz2 * lz);
+          var idx = Math.min(chars.length - 1, Math.floor(bright * chars.length));
+          buf[N] = chars[idx];
+        }
+      }
+    }
+    var out = '';
+    for (var k = 0; k < W * H; k++) out += (k % W === 0 ? '\n' + buf[k] : buf[k]);
+    canvas.textContent = out;
+  }
+
+  function frame() {
+    if (!paused && !dragging) {
+      var speed = parseFloat(speedInput.value);
+      // ease velocity back to the auto-spin speed (gives drag inertia)
+      velA += (0.05 * speed - velA) * 0.02;
+      velB += (0.03 * speed - velB) * 0.02;
+      A += velA; B += velB;
+    }
+    render();
+    statusEl.textContent = 'spins: ' + Math.abs(Math.floor(B / (2 * Math.PI)));
+    raf = requestAnimationFrame(frame);
+  }
+
+  function open() {
+    overlay.hidden = false;
+    document.body.style.overflow = 'hidden';
+    render();
+    raf = requestAnimationFrame(frame);
+  }
+
+  function close() {
+    overlay.hidden = true;
+    document.body.style.overflow = '';
+    if (raf) cancelAnimationFrame(raf);
+    raf = null;
+  }
+
+  trigger.addEventListener('click', open);
+  closeBtn.addEventListener('click', close);
+  overlay.addEventListener('click', function (e) { if (e.target === overlay) close(); });
+
+  pauseBtn.addEventListener('click', function () {
+    paused = !paused;
+    pauseBtn.textContent = paused ? 'play' : 'pause';
+  });
+
+  rampBtn.addEventListener('click', function () {
+    rampIdx = (rampIdx + 1) % ramps.length;
+    rampBtn.textContent = 'ramp: ' + ramps[rampIdx].name;
+  });
+
+  // drag to spin (with inertia on release)
+  var lastX = 0, lastY = 0;
+  canvas.addEventListener('pointerdown', function (e) {
+    dragging = true;
+    lastX = e.clientX; lastY = e.clientY;
+    canvas.classList.add('dragging');
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', function (e) {
+    if (!dragging) return;
+    var dx = e.clientX - lastX, dy = e.clientY - lastY;
+    lastX = e.clientX; lastY = e.clientY;
+    B += dx * 0.01; A += dy * 0.01;
+    velB = dx * 0.01; velA = dy * 0.01;
+  });
+  function endDrag() { dragging = false; canvas.classList.remove('dragging'); }
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  // scroll to zoom
+  canvas.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    dist = Math.min(8, Math.max(3.2, dist + e.deltaY * 0.005));
+  }, { passive: false });
+
+  // keyboard controls
+  document.addEventListener('keydown', function (e) {
+    if (overlay.hidden) return;
+    if (e.key === 'Escape') close();
+    else if (e.key === ' ') { e.preventDefault(); pauseBtn.click(); }
+    else if (e.key === 'ArrowLeft')  { B -= 0.1; velB = -0.1; }
+    else if (e.key === 'ArrowRight') { B += 0.1; velB = 0.1; }
+    else if (e.key === 'ArrowUp')    { A -= 0.1; velA = -0.1; }
+    else if (e.key === 'ArrowDown')  { A += 0.1; velA = 0.1; }
+  });
+})();
+</script>
 </body>
 </html>
