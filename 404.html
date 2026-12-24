@@ -14,18 +14,375 @@ pre { font: inherit; font-size: .8rem; line-height: 1.5; background: #171e27; bo
 .prompt { color: #63d3ff; } .err { color: #ff8f8f; }
 a { color: #8bd5ff; text-underline-offset: 3px; } a:hover { color: #fff; }
 p { line-height: 1.65; }
+.muted { color: #9caebb; }
+#donut-trigger { cursor: pointer; user-select: none; -webkit-user-select: none; }
+#donut-trigger:hover { color: #fff; }
+/* --- donut fidget overlay --- */
+#donut-overlay { position: fixed; inset: 0; background: rgba(16,20,26,.96); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 1rem; box-sizing: border-box; }
+#donut-overlay[hidden] { display: none; }
+.donut-box { background: #171e27; border: 1px solid #34404b; padding: 1.15rem; max-width: 94vw; box-sizing: border-box; }
+.donut-head { display: flex; justify-content: space-between; align-items: center; color: #8bd5ff; margin-bottom: .75rem; }
+.donut-head button { background: none; border: 1px solid #34404b; color: #8bd5ff; font: inherit; cursor: pointer; padding: .15rem .5rem; }
+.donut-head button:hover { color: #fff; border-color: #8bd5ff; }
+#donut-canvas { margin: 0; color: #63d3ff; font-size: clamp(5px, 1.5vw, 13px); line-height: 1.25; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+#donut-canvas.dragging { cursor: grabbing; }
+.donut-controls { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-top: .9rem; font-size: .85rem; color: #9caebb; }
+.donut-controls button { background: none; border: 1px solid #34404b; color: #8bd5ff; font: inherit; font-size: .85rem; cursor: pointer; padding: .2rem .6rem; }
+.donut-controls button:hover { color: #fff; border-color: #8bd5ff; }
+.donut-controls input[type="range"] { accent-color: #63d3ff; vertical-align: middle; }
+.donut-hint { margin: .75rem 0 0; font-size: .8rem; }
 </style>
 </head>
 <body>
+<canvas id="snow-canvas"></canvas>
 <main>
   <p><span class="prompt">~ $</span> cd /this/path</p>
   <pre>bash: cd: /this/path: <span class="err">No such file or directory</span>
 
 <span class="prompt">~ $</span> exit 404
 </pre>
-  <h1>404</h1>
+  <h1 id="donut-trigger" title="psst">404</h1>
   <p>That page does not exist. It probably never did.</p>
+  <p class="muted">psst — the 404 is clickable</p>
   <p><a href="/">&larr; back to the homepage</a> &middot; <a href="https://github.com/TheCookieGod64">GitHub</a></p>
 </main>
+
+<div id="donut-overlay" hidden role="dialog" aria-label="ASCII donut fidget">
+  <div class="donut-box">
+    <div class="donut-head">
+      <span><span class="prompt">~ $</span> ./donut --fidget</span>
+      <button id="donut-close" aria-label="close">&times;</button>
+    </div>
+    <pre id="donut-canvas" aria-label="spinning ASCII donut"></pre>
+    <div class="donut-controls">
+      <label>speed <input type="range" id="donut-speed" min="0" max="3" step="0.1" value="1"></label>
+      <button id="donut-pause">pause</button>
+      <button id="donut-ramp">ramp: classic</button>
+      <span id="donut-status">spins: 0</span>
+    </div>
+    <p class="muted donut-hint">drag to spin &middot; scroll to zoom &middot; esc to close</p>
+  </div>
+</div>
+
+<script>
+(function () {
+  var overlay = document.getElementById('donut-overlay');
+  var canvas = document.getElementById('donut-canvas');
+  var trigger = document.getElementById('donut-trigger');
+  var closeBtn = document.getElementById('donut-close');
+  var speedInput = document.getElementById('donut-speed');
+  var pauseBtn = document.getElementById('donut-pause');
+  var rampBtn = document.getElementById('donut-ramp');
+  var statusEl = document.getElementById('donut-status');
+
+  var W = 80, H = 22;
+  var ramps = [
+    { name: 'classic', chars: ' .:-=+*#%@' },
+    { name: 'blocks',  chars: ' ░▒▓█' },
+    { name: 'numbers', chars: ' 0123456789' }
+  ];
+  var rampIdx = 0;
+
+  var A = 0.6, B = 0.4;   // rotation angles
+  var velA = 0, velB = 0; // angular velocity (rad/frame)
+  var dist = 4.5;         // camera distance (zoom)
+  var paused = false;
+  var dragging = false;
+  var raf = null;
+
+  function render() {
+    var chars = ramps[rampIdx].chars;
+    var zbuf = new Float32Array(W * H).fill(-Infinity);
+    var buf = new Array(W * H).fill(' ');
+    var cx = W / 2, cy = H / 2;
+    var R = 2, r = 1;         // ring radius, tube radius
+    var sx = 28, sy = 8.5;    // projection scale (chars are ~2x taller than wide)
+    var cosA = Math.cos(A), sinA = Math.sin(A);
+    var cosB = Math.cos(B), sinB = Math.sin(B);
+    var lx = -0.4, ly = 0.5, lz = 0.75; // light direction
+    var ll = Math.hypot(lx, ly, lz); lx /= ll; ly /= ll; lz /= ll;
+
+    for (var j = 0; j < 6.2832; j += 0.07) {
+      for (var i = 0; i < 6.2832; i += 0.07) {
+        var cu = Math.cos(i), su = Math.sin(i);
+        var cv = Math.cos(j), sv = Math.sin(j);
+        // point on torus
+        var x = (R + r * cu) * cv;
+        var y = (R + r * cu) * sv;
+        var z = r * su;
+        // surface normal
+        var nx = cu * cv, ny = cu * sv, nz = su;
+        // rotate around X by A
+        var y1 = y * cosA - z * sinA, z1 = y * sinA + z * cosA;
+        var ny1 = ny * cosA - nz * sinA, nz1 = ny * sinA + nz * cosA;
+        // rotate around Y by B
+        var x2 = x * cosB + z1 * sinB, z2 = -x * sinB + z1 * cosB;
+        var nx2 = nx * cosB + nz1 * sinB, nz2 = -nx * sinB + nz1 * cosB;
+        var y2 = y1, ny2 = ny1;
+        // perspective projection
+        var depth = dist - z2;
+        if (depth <= 0.5) continue;
+        var px = Math.round(cx + (x2 / depth) * sx);
+        var py = Math.round(cy - (y2 / depth) * sy);
+        if (px < 0 || px >= W || py < 0 || py >= H) continue;
+        var N = py * W + px;
+        if (z2 > zbuf[N]) {
+          zbuf[N] = z2;
+          var bright = Math.max(0, nx2 * lx + ny2 * ly + nz2 * lz);
+          var idx = Math.min(chars.length - 1, Math.floor(bright * chars.length));
+          buf[N] = chars[idx];
+        }
+      }
+    }
+    var out = '';
+    for (var k = 0; k < W * H; k++) out += (k % W === 0 ? '\n' + buf[k] : buf[k]);
+    canvas.textContent = out;
+  }
+
+  function frame() {
+    if (!paused && !dragging) {
+      var speed = parseFloat(speedInput.value);
+      // ease velocity back to the auto-spin speed (gives drag inertia)
+      velA += (0.05 * speed - velA) * 0.02;
+      velB += (0.03 * speed - velB) * 0.02;
+      A += velA; B += velB;
+    }
+    render();
+    statusEl.textContent = 'spins: ' + Math.abs(Math.floor(B / (2 * Math.PI)));
+    raf = requestAnimationFrame(frame);
+  }
+
+  function open() {
+    overlay.hidden = false;
+    document.body.style.overflow = 'hidden';
+    render();
+    raf = requestAnimationFrame(frame);
+  }
+
+  function close() {
+    overlay.hidden = true;
+    document.body.style.overflow = '';
+    if (raf) cancelAnimationFrame(raf);
+    raf = null;
+  }
+
+  trigger.addEventListener('click', open);
+  closeBtn.addEventListener('click', close);
+  overlay.addEventListener('click', function (e) { if (e.target === overlay) close(); });
+
+  pauseBtn.addEventListener('click', function () {
+    paused = !paused;
+    pauseBtn.textContent = paused ? 'play' : 'pause';
+  });
+
+  rampBtn.addEventListener('click', function () {
+    rampIdx = (rampIdx + 1) % ramps.length;
+    rampBtn.textContent = 'ramp: ' + ramps[rampIdx].name;
+  });
+
+  // drag to spin (with inertia on release)
+  var lastX = 0, lastY = 0;
+  canvas.addEventListener('pointerdown', function (e) {
+    dragging = true;
+    lastX = e.clientX; lastY = e.clientY;
+    canvas.classList.add('dragging');
+    canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', function (e) {
+    if (!dragging) return;
+    var dx = e.clientX - lastX, dy = e.clientY - lastY;
+    lastX = e.clientX; lastY = e.clientY;
+    B += dx * 0.01; A += dy * 0.01;
+    velB = dx * 0.01; velA = dy * 0.01;
+  });
+  function endDrag() { dragging = false; canvas.classList.remove('dragging'); }
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+
+  // scroll to zoom
+  canvas.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    dist = Math.min(8, Math.max(3.2, dist + e.deltaY * 0.005));
+  }, { passive: false });
+
+  // keyboard controls
+  document.addEventListener('keydown', function (e) {
+    if (overlay.hidden) return;
+    if (e.key === 'Escape') close();
+    else if (e.key === ' ') { e.preventDefault(); pauseBtn.click(); }
+    else if (e.key === 'ArrowLeft')  { B -= 0.1; velB = -0.1; }
+    else if (e.key === 'ArrowRight') { B += 0.1; velB = 0.1; }
+    else if (e.key === 'ArrowUp')    { A -= 0.1; velA = -0.1; }
+    else if (e.key === 'ArrowDown')  { A += 0.1; velA = 0.1; }
+  });
+})();
+</script>
+<script>
+/* --- snow fidget: falling snow, accumulating snowpack, rollable snowball --- */
+(function () {
+  var canvas = document.getElementById('snow-canvas');
+  var ctx = canvas.getContext('2d');
+  var overlay = document.getElementById('donut-overlay');
+  var W = 0, H = 0;
+  var COL = 4;              // snowpack column width (css px)
+  var cols = [];            // snow depth per column
+  var flakes = [];
+  var ball = null;          // {x, y, vx, r, angle, state, tx, px, restT}
+  var MAX_DEPTH = 70, MAX_R = 90;
+
+  function resize() {
+    var DPR = Math.min(2, window.devicePixelRatio || 1);
+    W = window.innerWidth; H = window.innerHeight;
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    var n = Math.ceil(W / COL);
+    if (cols.length !== n) {
+      var old = cols;
+      cols = new Array(n).fill(0);
+      for (var i = 0; i < Math.min(n, old.length); i++) cols[i] = old[i];
+    }
+  }
+
+  function surfaceY(x) {
+    var c = Math.max(0, Math.min(cols.length - 1, Math.floor(x / COL)));
+    return H - cols[c];
+  }
+
+  function spawnFlake(f) {
+    f.x = Math.random() * W;
+    f.y = -10 - Math.random() * 30;
+    f.r = 0.6 + Math.random() * 2.2;
+    f.speed = 0.4 + Math.random() * 1.3;
+    f.phase = Math.random() * Math.PI * 2;
+    f.sway = 0.3 + Math.random() * 0.8;
+  }
+
+  var i, f;
+  for (i = 0; i < 150; i++) { f = {}; spawnFlake(f); f.y = Math.random() * H; flakes.push(f); }
+
+  function updateBall() {
+    if (ball.state === 'held') {
+      ball.x += (ball.tx - ball.x) * 0.35; // follow the pointer
+    } else {
+      ball.x += ball.vx;
+      ball.vx *= 0.985; // friction
+      if (Math.abs(ball.vx) < 0.05) { ball.vx = 0; ball.state = 'rest'; ball.restT = performance.now(); }
+    }
+    // bounce off the walls
+    if (ball.x < ball.r) { ball.x = ball.r; ball.vx *= -0.5; }
+    if (ball.x > W - ball.r) { ball.x = W - ball.r; ball.vx *= -0.5; }
+    ball.y = surfaceY(ball.x) - ball.r;
+    ball.angle += ball.vx / Math.max(1, ball.r);
+    // scoop up snow while moving -> the ball grows, the pack shrinks
+    var moved = Math.abs(ball.x - (ball.px || ball.x));
+    ball.px = ball.x;
+    if (moved > 0.05 && ball.state !== 'rest') {
+      var c0 = Math.floor((ball.x - ball.r) / COL), c1 = Math.floor((ball.x + ball.r) / COL);
+      for (var c = Math.max(0, c0); c <= Math.min(cols.length - 1, c1); c++) {
+        var take = Math.min(cols[c], 0.6 + Math.abs(ball.vx) * 0.15);
+        cols[c] -= take;
+        ball.r = Math.min(MAX_R, ball.r + take * 0.12);
+      }
+    }
+    // melt away a while after coming to rest
+    if (ball.state === 'rest' && performance.now() - ball.restT > 4000) {
+      ball.r -= 0.15;
+      if (ball.r <= 2) ball = null;
+    }
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    // snowpack
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    for (var c = 0; c < cols.length; c++) ctx.lineTo(c * COL, H - cols[c]);
+    ctx.lineTo(W, H);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(232, 238, 245, 0.92)';
+    ctx.fill();
+    // falling flakes
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    for (var i = 0; i < flakes.length; i++) {
+      var fl = flakes[i];
+      ctx.beginPath();
+      ctx.arc(fl.x, fl.y, fl.r, 0, 6.2832);
+      ctx.fill();
+    }
+    // snowball
+    if (ball) {
+      var g = ctx.createRadialGradient(ball.x - ball.r * 0.3, ball.y - ball.r * 0.3, ball.r * 0.1, ball.x, ball.y, ball.r);
+      g.addColorStop(0, '#ffffff');
+      g.addColorStop(1, '#c9d6e4');
+      ctx.beginPath();
+      ctx.arc(ball.x, ball.y, ball.r, 0, 6.2832);
+      ctx.fillStyle = g;
+      ctx.fill();
+      // dots that show the rotation
+      ctx.fillStyle = 'rgba(150, 170, 195, 0.7)';
+      for (var k = 0; k < 3; k++) {
+        var a = ball.angle + k * 2.1;
+        ctx.beginPath();
+        ctx.arc(ball.x + Math.cos(a) * ball.r * 0.55, ball.y + Math.sin(a) * ball.r * 0.55, Math.max(1, ball.r * 0.12), 0, 6.2832);
+        ctx.fill();
+      }
+    }
+  }
+
+  function step() {
+    var now = performance.now();
+    var wind = Math.sin(now * 0.0002) * 0.6; // slow gusts
+    for (var i = 0; i < flakes.length; i++) {
+      var fl = flakes[i];
+      fl.y += fl.speed;
+      fl.x += Math.sin(now * 0.001 + fl.phase) * fl.sway * 0.4 + wind * 0.3;
+      if (fl.x < -5) fl.x = W + 5;
+      if (fl.x > W + 5) fl.x = -5;
+      if (fl.y >= surfaceY(fl.x)) {
+        var c = Math.floor(fl.x / COL);
+        if (c >= 0 && c < cols.length) cols[c] = Math.min(MAX_DEPTH, cols[c] + fl.r * 0.35);
+        spawnFlake(fl);
+      }
+    }
+    if (ball) updateBall();
+    draw();
+    requestAnimationFrame(step);
+  }
+
+  // drag anywhere to roll a snowball (clicks without dragging still work)
+  var down = false, dragging = false, startX = 0, startY = 0, lastX = 0, lastT = 0;
+  window.addEventListener('pointerdown', function (e) {
+    if (overlay && !overlay.hidden) return; // donut is open: leave it alone
+    down = true; dragging = false;
+    startX = e.clientX; startY = e.clientY; lastX = e.clientX; lastT = performance.now();
+  });
+  window.addEventListener('pointermove', function (e) {
+    if (!down) return;
+    if (!dragging && Math.hypot(e.clientX - startX, e.clientY - startY) > 6) {
+      dragging = true;
+      ball = { x: e.clientX, y: surfaceY(e.clientX) - 10, vx: 0, r: 10, angle: 0, state: 'held', tx: e.clientX, px: e.clientX, restT: 0 };
+      e.preventDefault();
+    }
+    if (dragging && ball) {
+      var now = performance.now();
+      var dt = Math.max(1, now - lastT);
+      ball.vx = Math.max(-30, Math.min(30, (e.clientX - lastX) / dt * 16.7));
+      ball.tx = e.clientX;
+      lastX = e.clientX; lastT = now;
+    }
+  });
+  function release() {
+    if (dragging && ball) ball.state = 'free'; // throw it!
+    down = false; dragging = false;
+  }
+  window.addEventListener('pointerup', release);
+  window.addEventListener('pointercancel', release);
+
+  window.addEventListener('resize', resize);
+  resize();
+  requestAnimationFrame(step);
+})();
+</script>
 </body>
 </html>
